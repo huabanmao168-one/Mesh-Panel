@@ -131,6 +131,44 @@ def _upload_agent(client: paramiko.SSHClient, arch: str) -> tuple[bool, bool, st
     return True, True, "agent 二进制已更新"
 
 
+def update_agent_binary(node):
+    """Replace only the running agent, retaining the previous binary on failure."""
+    import hashlib
+    import uuid
+
+    client = _connect(node)
+    try:
+        arch = _detect_arch(client)
+        if arch not in ("amd64", "arm64", "armv7"):
+            return False, "不支持的架构"
+        local = AGENT_DIST_DIR / f"mesh-agent-{arch}"
+        digest = hashlib.sha256(local.read_bytes()).hexdigest()
+        path = AGENT_REMOTE_PATH
+        tmp = path + "." + uuid.uuid4().hex
+        with client.open_sftp() as sftp:
+            sftp.get_channel().settimeout(60)
+            sftp.put(str(local), tmp)
+            sftp.chmod(tmp, 0o755)
+        cmd = f"""
+trap 'rm -f {tmp}' EXIT
+echo '{digest}  {tmp}' | sha256sum -c - >/dev/null || exit 1
+systemctl is-active --quiet mesh-agent.service || exit 1
+cp -p {path} {tmp}.bak && mv -f {tmp} {path} || exit 1
+if systemctl restart mesh-agent.service && sleep 2 && systemctl is-active --quiet mesh-agent.service; then
+    rm -f {tmp}.bak
+else
+    mv -f {tmp}.bak {path} && systemctl restart mesh-agent.service || exit 3
+    exit 2
+fi
+"""
+        _, out, _ = client.exec_command(cmd, timeout=45)
+        out.read()
+        code = out.channel.recv_exit_status()
+        return code == 0, {0: "已重启", 2: "启动失败，已恢复旧版", 3: "回滚失败，请检查节点"}.get(code, "校验或替换失败")
+    finally:
+        client.close()
+
+
 def deploy_node(node, agent_endpoint: str) -> DeployResult:
     """执行整套部署。需要 agent_endpoint 来写 agent.env。"""
     try:

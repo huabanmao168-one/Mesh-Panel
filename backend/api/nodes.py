@@ -10,7 +10,11 @@ from database import get_session
 from models.node import Node, NodeCreate, NodeUpdate, NodeRead
 from models.soga import SogaInstance, SogaRoute, SogaRouteOut
 from ssh.client import test_connection
-from deploy.installer import deploy_node, derive_schema, push_agent_env
+from deploy.installer import deploy_node, derive_schema, push_agent_env, update_agent_binary
+from version import __version__ as panel_version
+from threading import BoundedSemaphore
+
+_update_slots = BoundedSemaphore(3)
 from deploy.uninstaller import uninstall_node
 from utils.geoip import lookup_country
 from api.settings import get_setting
@@ -353,6 +357,31 @@ def refresh_geoip(node_id: int, session: Session = Depends(get_session)):
     session.add(node)
     session.commit()
     return _ok({"country": cc})
+
+
+@router.post("/{node_id}/agent/update")
+def update_agent(node_id: int, session: Session = Depends(get_session)):
+    import re
+
+    node = session.get(Node, node_id)
+    if not node:
+        raise HTTPException(404, "节点不存在")
+    versions = [re.fullmatch(r"v?(\d+)\.(\d+)\.(\d+)", v or "")
+                for v in (node.agent_version, panel_version)]
+    if node.deploy_status != "deployed" or node.agent_status != "online" or not all(versions):
+        raise HTTPException(409, "仅支持已部署且版本明确的在线节点")
+    old, target = (tuple(map(int, v.groups())) for v in versions)
+    if old >= target:
+        raise HTTPException(409, "无需更新，请刷新列表")
+    if not _update_slots.acquire(blocking=False):
+        raise HTTPException(429, "更新任务繁忙，请稍后重试")
+    try:
+        ok, msg = update_agent_binary(node)
+        return _ok({"success": ok, "message": msg})
+    except Exception as exc:
+        raise HTTPException(502, f"Agent 更新未确认，请检查节点状态 ({type(exc).__name__})") from exc
+    finally:
+        _update_slots.release()
 
 
 @router.post("/{node_id}/agent/redeploy-config")

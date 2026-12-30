@@ -38,6 +38,8 @@ def _get_scan_lock(node_id: int) -> threading.Lock:
             _scan_locks[node_id] = lock
         return lock
 
+from pydantic import BaseModel
+
 router = APIRouter(prefix="/api/soga", tags=["soga"])
 
 
@@ -662,6 +664,20 @@ def save_instance_routes(instance_id: int, payload: dict, session: Session = Dep
          "outs":[{"landing_node_id": int|null, "listen": str|null}]}
     ]}
     """
+    with _get_instance_lock(instance_id):
+        size = _stage_routes(instance_id, payload, session)
+        session.commit()
+        return {"ok": True, "saved": True, "bytes": size}
+
+
+_instance_locks = [threading.Lock() for _ in range(64)]
+
+
+def _get_instance_lock(instance_id):
+    return _instance_locks[instance_id % len(_instance_locks)]
+
+
+def _stage_routes(instance_id, payload, session):
     from deploy.soga_push import render_routes_toml, SogaPushError
 
     inst = session.get(SogaInstance, instance_id)
@@ -750,9 +766,110 @@ def save_instance_routes(instance_id: int, payload: dict, session: Session = Dep
                 landing_node_id=o.get("landing_node_id"),
                 listen=(o.get("listen") or "").strip(),
             ))
-    session.commit()
+    session.flush()
+    return len(toml_text.encode("utf-8"))
 
-    return {"ok": True, "saved": True, "bytes": len(toml_text.encode("utf-8"))}
+
+class CopyRoutes(BaseModel):
+    source_id: int
+    target_node_id: int
+    overwrite: bool = False
+
+
+def _replace_url(conf, url):
+    import re
+    newline = "\r\n" if "\r\n" in conf else "\n"
+    result = []
+    found = False
+    for line in conf.splitlines(keepends=True):
+        if re.match(r"^\s*routes_url\s*=", line, re.I):
+            if not found:
+                result.append("routes_url=" + url + line[len(line.rstrip("\r\n")):])
+            found = True
+        else:
+            result.append(line)
+    if not found:
+        if conf and not conf.endswith("\n"):
+            result.append(newline)
+        result.append("routes_url=" + url + newline)
+    return "".join(result)
+
+
+@router.post("/instances/{instance_id}/copy-routes")
+def copy_routes(instance_id: int, payload: CopyRoutes, session: Session = Depends(get_session)):
+    from deploy.soga_push import read_conf, write_conf, restart_soga
+
+    with _get_scan_lock(payload.target_node_id), _get_instance_lock(instance_id):
+        target = session.get(SogaInstance, instance_id)
+        source = session.get(SogaInstance, payload.source_id)
+        if not target or not source or target.node_id != payload.target_node_id:
+            raise HTTPException(404, "实例不存在或目标不匹配")
+        if not source.enabled or not target.enabled or source.node_id == target.node_id:
+            raise HTTPException(400, "请选择不同入口机上有效的实例")
+        _require_soga_node(session, source.node_id)
+        node = _require_soga_node(session, target.node_id)
+        public = _panel_public_url(session)
+        if not public:
+            raise HTTPException(400, "请先设置面板公网地址")
+        folder = target.folder_name
+        routes = get_instance_routes(source.id, session)["routes"]
+        old = session.exec(select(SogaRoute).where(SogaRoute.instance_id == instance_id)).all()
+        if old and not payload.overwrite:
+            raise HTTPException(409, "目标已有路由，请确认覆盖")
+        backup = [row.model_dump() for row in old]
+        outputs = [out.model_dump() for row in old for out in session.exec(
+            select(SogaRouteOut).where(SogaRouteOut.route_id == row.id)).all()]
+        old_token, old_mode = target.routes_token, target.route_source
+        try:
+            conf = read_conf(node, folder)
+        except Exception:
+            raise HTTPException(502, "读取目标配置失败，请检查目标 Agent 和实例")
+        if "\ufffd" in conf:
+            raise HTTPException(409, "目标配置编码异常，已取消")
+        _stage_routes(instance_id, {"routes": routes}, session)
+        token = _gen_routes_token()
+        target.routes_token, target.route_source = token, "http"
+        session.add(target)
+        new_conf = _replace_url(conf, _build_routes_url(public, instance_id, token))
+        committed = False
+        try:
+            write_conf(node, folder, new_conf)
+            if read_conf(node, folder) != new_conf:
+                raise ValueError("configuration mismatch")
+            # The restarted instance must be able to pull the new routes immediately.
+            session.commit()
+            committed = True
+            restart_soga(node, folder)
+        except Exception:
+            session.rollback()
+            failures = []
+            if committed:
+                try:
+                    for row in session.exec(select(SogaRoute).where(SogaRoute.instance_id == instance_id)).all():
+                        session.exec(text("DELETE FROM soga_route_outs WHERE route_id=:rid"), params={"rid": row.id})
+                        session.delete(row)
+                    session.flush()
+                    session.add_all([SogaRoute(**r) for r in backup])
+                    session.flush()
+                    session.add_all([SogaRouteOut(**o) for o in outputs])
+                    target.routes_token, target.route_source = old_token, old_mode
+                    session.add(target)
+                    session.commit()
+                except Exception:
+                    session.rollback()
+                    failures.append("面板路由和 Token")
+            try:
+                write_conf(node, folder, conf)
+                if read_conf(node, folder) != conf:
+                    raise ValueError("restore mismatch")
+                if committed:
+                    restart_soga(node, folder)
+            except Exception:
+                failures.append("目标配置或服务")
+            if failures:
+                raise HTTPException(502, "复制失败，请手动核对" + "、".join(failures))
+            raise HTTPException(502, "复制失败，已恢复原配置")
+        return {"ok": True, "copied": len(routes)}
 
 
 # ─── 路由分发模式切换 ────────────────────────────────────────────────────────

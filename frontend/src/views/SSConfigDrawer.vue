@@ -1,6 +1,7 @@
 <template>
   <el-drawer
     v-model="visible"
+    :before-close="draft.close"
     title="节点配置"
     size="560px"
     direction="rtl"
@@ -176,6 +177,7 @@
 </template>
 
 <script setup>
+import { useDraft } from '../draft.js'
 import { ref, reactive, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import http from '../api.js'
@@ -217,6 +219,7 @@ const isSS2022 = computed(
   () => form.protocol === 'shadowsocks' && (form.method || '').startsWith('2022-')
 )
 
+const draft = useDraft(visible, () => form, v => Object.assign(form, v), () => loading.value || saving.value || applying.value)
 function open(id) {
   nodeId.value = id
   visible.value = true
@@ -236,6 +239,7 @@ async function load() {
     applyStatus.apply_status = cfgResp.data.apply_status
     applyStatus.applied_at = cfgResp.data.applied_at
     applyStatus.apply_error = cfgResp.data.apply_error
+    await draft.begin(nodeId.value)
   } finally {
     loading.value = false
   }
@@ -277,6 +281,7 @@ async function save(thenApply) {
   saving.value = true
   try {
     await http.put(`/nodes/${nodeId.value}/ss-config`, form)
+    draft.saved()
     ElMessage.success('已保存')
     originalProtocol.value = form.protocol
     if (thenApply) {

@@ -1,6 +1,7 @@
 <template>
   <el-drawer
     v-model="visible"
+    :before-close="draft.close"
     :size="drawerSize"
     :destroy-on-close="true"
     direction="rtl"
@@ -21,7 +22,7 @@
     <template #footer>
       <div class="footer-actions">
         <span v-if="dirty" class="dirty-flag">未保存</span>
-        <el-button @click="reload" :disabled="loading || saving">重新加载</el-button>
+        <el-button @click="reload()" :disabled="loading || saving">重新加载</el-button>
         <el-button type="primary" :loading="saving" :disabled="!dirty" @click="save">保存</el-button>
       </div>
     </template>
@@ -29,6 +30,7 @@
 </template>
 
 <script setup>
+import { useDraft } from '../draft.js'
 import { ref, computed, nextTick, onBeforeUnmount, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { EditorState, Compartment } from '@codemirror/state'
@@ -196,6 +198,7 @@ onBeforeUnmount(() => {
   view?.destroy(); view = null
 })
 
+const draft = useDraft(visible, () => text.value, v => { text.value = v }, () => loading.value || saving.value)
 async function open(id) {
   instanceId.value = id
   visible.value = true
@@ -211,10 +214,12 @@ async function reload() {
   loading.value = true
   try {
     const r = await http.get(`/soga/instances/${instanceId.value}/conf`)
+    draft.reset()
     folder.value = r.folder || ''
     path.value = r.path || ''
     text.value = r.text || ''
     original.value = text.value
+    await draft.begin(instanceId.value)
     await nextTick()
     if (view) setDoc(text.value)
   } catch (e) {
@@ -234,8 +239,10 @@ async function save() {
   } catch { return }
   saving.value = true
   try {
-    const r = await http.put(`/soga/instances/${instanceId.value}/conf`, { text: text.value })
-    original.value = text.value
+    const submitted = text.value
+    const r = await http.put(`/soga/instances/${instanceId.value}/conf`, { text: submitted })
+    original.value = submitted
+    if (submitted === text.value) draft.saved()
     if (r?.restarted === false) {
       ElMessage.warning(`已保存,但 Soga restart 失败: ${r.restart_output || '未知错误'}`)
     } else {

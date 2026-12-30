@@ -25,7 +25,12 @@
       </div>
     </div>
 
-    <!-- 节点分类 tabs -->
+    <div class="refresh-info">
+      <span :class="{ expired }">{{ expired ? '监控已过期 · ' : '' }}{{ lastMetric ? '监控更新于 ' + new Date(lastMetric).toLocaleTimeString() : '等待监控数据' }}</span>
+      <el-button v-if="outdated.length || progress" size="small" :loading="!!progress" :icon="Refresh" @click="upgrade">
+        {{ progress || '更新当前列表 Agent (' + outdated.length + ')' }}
+      </el-button>
+    </div>
     <div class="kind-tabs">
       <button
         v-for="t in kindTabs"
@@ -398,6 +403,7 @@ import {
   CopyDocument,
   Top, Bottom, Loading,
 } from '@element-plus/icons-vue'
+import { useBatch } from '../batch.js'
 import { nodeApi } from '../api.js'
 import draggable from 'vuedraggable'
 import SSConfigDrawer from './SSConfigDrawer.vue'
@@ -499,9 +505,24 @@ function kindLabel(k) {
 
 // 面板版本(从 /api/health 拉),用于和 agent 版本对比着色
 const panelVersion = ref('')
+const { progress, run } = useBatch()
+const outdated = computed(() => filteredNodes.value.filter(n =>
+  n.deploy_status === 'deployed' && n.agent_status === 'online' &&
+  [n.agent_version, panelVersion.value].every(v => /^v?\d+\.\d+\.\d+$/.test(v)) &&
+  cmpVersion(n.agent_version, panelVersion.value) < 0))
+async function upgrade() {
+  const targets = [...outdated.value]
+  if (!targets.length || progress.value) return
+  try {
+    await ElMessageBox.confirm(targets.map(n => n.name).join('、') + '。将通过 SSH 更新并重启 Agent，监控会短暂中断。',
+      '更新 ' + targets.length + ' 台至 v' + panelVersion.value, { confirmButtonText: '更新', cancelButtonText: '取消' })
+  } catch { return }
+  await run(targets, nodeApi.updateAgent, '更新 Agent')
+  await load(true)
+}
 function cmpVersion(a, b) {
-  const pa = String(a || '').split('.').map((x) => parseInt(x, 10) || 0)
-  const pb = String(b || '').split('.').map((x) => parseInt(x, 10) || 0)
+  const pa = String(a || '').replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0)
+  const pb = String(b || '').replace(/^v/, '').split('.').map((x) => parseInt(x, 10) || 0)
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     const d = (pa[i] || 0) - (pb[i] || 0)
     if (d !== 0) return d < 0 ? -1 : 1
@@ -596,15 +617,26 @@ async function onDragEnd(evt) {
   }
 }
 
+const lastMetric = ref(0)
+const expired = ref(false)
+let expiry
+function expireMetrics() {
+  expired.value = true
+  metrics.value = {}
+}
 let _metricsInflight = false
 async function loadMetrics() {
   if (_metricsInflight) return
   _metricsInflight = true
   try {
-    const resp = await nodeApi.metrics()
+    const resp = await nodeApi.metrics({ timeout: 10000, _suppressToast: true })
     metrics.value = resp.data || {}
+    lastMetric.value = Date.now()
+    expired.value = false
+    clearTimeout(expiry)
+    expiry = setTimeout(expireMetrics, 15000)
   } catch {
-    /* 静默 */
+    if (!lastMetric.value) expireMetrics()
   } finally {
     _metricsInflight = false
   }
@@ -850,19 +882,29 @@ function onResize() { winW.value = window.innerWidth }
 let timer = null
 let metricsTimer = null
 onMounted(() => {
-  load()
-  loadMetrics()
+  document.addEventListener('visibilitychange', resume)
+  resume()
   // 拉一下面板版本,用于 agent 版本对比着色
   fetch('/api/health').then((r) => r.json()).then((j) => {
     panelVersion.value = j?.data?.version || ''
   }).catch(() => {})
   window.addEventListener('resize', onResize)
+})
+function resume() {
+  clearInterval(timer)
+  clearInterval(metricsTimer)
+  if (document.hidden) return
+  if (lastMetric.value && Date.now() - lastMetric.value >= 15000) expireMetrics()
+  loadMetrics()
+  load(nodes.value.length > 0)
   timer = setInterval(() => {
     if (!loading.value && !saving.value && !dialogOpen.value && !detailOpen.value) load(true)
   }, 5000)
   metricsTimer = setInterval(loadMetrics, 2000)
-})
+}
 onBeforeUnmount(() => {
+  document.removeEventListener('visibilitychange', resume)
+  clearTimeout(expiry)
   window.removeEventListener('resize', onResize)
   if (timer) clearInterval(timer)
   if (metricsTimer) clearInterval(metricsTimer)
@@ -871,6 +913,8 @@ onBeforeUnmount(() => {
 </script>
 
 <style scoped>
+.refresh-info { display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:8px; font-size:12px; color:var(--el-text-color-secondary); margin:8px 0; }
+.expired { color:var(--el-color-warning); }
 .page { display: flex; flex-direction: column; gap: 16px; }
 
 /* 工具栏 */

@@ -95,10 +95,10 @@
     </el-form>
 
     <template #footer>
-      <el-button @click="visible = false">取消</el-button>
-      <el-button @click="save(false)" :loading="saving">仅保存</el-button>
-      <el-button type="primary" @click="save(true)" :loading="saving || pushing">
-        保存并推送到所有节点
+      <el-button :disabled="pushing" @click="visible = false">取消</el-button>
+      <el-button :disabled="pushing" @click="save(false)" :loading="saving">仅保存</el-button>
+      <el-button type="primary" :disabled="pushing" @click="save(true)" :loading="saving || pushing">
+        {{ progress || '保存并推送到全部节点' }}
       </el-button>
     </template>
   </el-drawer>
@@ -107,12 +107,14 @@
 <script setup>
 import { ref, reactive, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
+import { useBatch } from '../batch.js'
 import { settingsApi, nodeApi } from '../api.js'
 
 const visible = ref(false)
 const loading = ref(false)
 const saving = ref(false)
 const pushing = ref(false)
+const { progress, run } = useBatch()
 const uploadingCert = ref(false)
 const certFile = ref(null)
 const keyFile = ref(null)
@@ -245,30 +247,7 @@ async function pushAll() {
       visible.value = false
       return
     }
-    let okCount = 0
-    const failed = []
-    const results = await Promise.allSettled(
-      deployed.map((n) => nodeApi.redeployAgentConfig(n.id).then((r) => ({ n, r })))
-    )
-    for (const res of results) {
-      if (res.status === 'fulfilled') {
-        const { n, r } = res.value
-        if (r.data?.success) okCount += 1
-        else failed.push(`${n.name}: ${r.data?.message || '未知错误'}`)
-      } else {
-        failed.push(res.reason?.message || '推送失败')
-      }
-    }
-    if (failed.length === 0) {
-      ElMessage.success(`已推送到 ${okCount} 个节点`)
-      visible.value = false
-    } else {
-      ElMessageBox.alert(
-        `成功 ${okCount} / 失败 ${failed.length}\n\n${failed.join('\n')}`,
-        '部分失败',
-        { type: 'warning' },
-      )
-    }
+    if (await run(deployed, nodeApi.redeployAgentConfig, '推送配置')) visible.value = false
   } finally {
     pushing.value = false
   }

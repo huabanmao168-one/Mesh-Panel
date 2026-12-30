@@ -78,6 +78,7 @@ jobs:
           curl -fsS http://127.0.0.1:8000/api/health
           echo ""
           curl -fsS -o /dev/null -w "GET / → %{http_code}\n" http://127.0.0.1:8000/
+          bash install.sh check-panel http://127.0.0.1:8000 "$(./dist/mesh-panel --version)"
           kill $PID
           wait $PID 2>/dev/null || true
 

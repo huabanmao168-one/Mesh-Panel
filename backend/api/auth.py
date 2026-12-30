@@ -20,7 +20,11 @@ from sqlmodel import Session, select
 from database import engine, get_session
 from models.setting import Setting
 
+from os import getenv
+from security.login_limit import LoginLimit, login_host
+
 router = APIRouter(prefix="/api/auth", tags=["auth"])
+login_limit = LoginLimit()
 
 COOKIE_NAME = "socks_panel_session"
 TOKEN_TTL = timedelta(days=30)
@@ -147,13 +151,22 @@ def auth_setup(payload: SetupPayload, response: Response, session: Session = Dep
 
 
 @router.post("/login")
-def auth_login(payload: LoginPayload, response: Response, session: Session = Depends(get_session)):
+def auth_login(payload: LoginPayload, request: Request, response: Response, session: Session = Depends(get_session)):
+    host = login_host(
+        request.client.host if request.client else "",
+        request.headers.getlist("cf-connecting-ip"),
+        getenv("MESH_TRUST_CLOUDFLARE") == "1",
+    )
+    ticket, wait = login_limit.reserve(host)
+    if wait:
+        raise HTTPException(429, "登录尝试过多，请稍后重试", headers={"Retry-After": str(wait)})
     u_stored = _setting_get(session, K_USERNAME)
     h_stored = _setting_get(session, K_PWD_HASH)
     if not u_stored or not h_stored:
         raise HTTPException(401, "凭据错误")
     if (payload.username or "").strip() != u_stored or not _verify_pwd(payload.password or "", h_stored):
         raise HTTPException(401, "凭据错误")
+    login_limit.release(host, ticket)
     token = _make_token(u_stored)
     _set_cookie(response, token)
     return {"ok": True, "data": {"username": u_stored}}

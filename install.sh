@@ -11,8 +11,8 @@ BINARY_PATH="${INSTALL_DIR}/mesh-panel"
 SERVICE_NAME="meshpanel"
 DEFAULT_PORT="8000"
 ASSET_NAME="mesh-panel-linux-amd64"
-# GitHub 文件下载加速源。默认走 ghfast；如需直连：GITHUB_PROXY= bash <(curl .../install.sh)
-GITHUB_PROXY="${GITHUB_PROXY-https://ghfast.top}"
+# 默认直连 GitHub，可用 GITHUB_PROXY 指定加速地址。
+GITHUB_PROXY="${GITHUB_PROXY:-}"
 
 c_green='\033[32m'; c_red='\033[31m'; c_yellow='\033[33m'; c_blue='\033[34m'; c_cyan='\033[36m'; c_bold='\033[1m'; c_reset='\033[0m'
 log()  { echo -e "${c_blue}[*]${c_reset} $*"; }
@@ -21,7 +21,7 @@ warn() { echo -e "${c_yellow}[!]${c_reset} $*"; }
 err()  { echo -e "${c_red}[x]${c_reset} $*" >&2; }
 die()  { err "$*"; exit 1; }
 
-[[ $EUID -eq 0 ]] || die "请用 root 运行 (sudo bash ...)"
+[[ ${1:-} == check-panel || $EUID -eq 0 ]] || die "请用 root 运行 (sudo bash ...)"
 
 # ---- 架构检测 ----
 detect_arch() {
@@ -200,8 +200,15 @@ EOF
 
 install_shortcut() {
   # /usr/local/bin/mesh -> 本脚本副本,让用户输入 mesh 即可打开菜单
-  cp -f "$0" "${INSTALL_DIR}/install.sh" 2>/dev/null || \
-    curl -fsSL "$(github_file_url "https://raw.githubusercontent.com/${REPO}/main/install.sh")" -o "${INSTALL_DIR}/install.sh"
+  if [[ ! "$0" -ef "${INSTALL_DIR}/install.sh" ]]; then
+    if [[ -f "$0" ]]; then
+      cp -f "$0" "${INSTALL_DIR}/install.sh.new"
+    else
+      download_file "https://raw.githubusercontent.com/${REPO}/main/install.sh" "${INSTALL_DIR}/install.sh.new"
+    fi
+    bash -n "${INSTALL_DIR}/install.sh.new"
+    mv -f "${INSTALL_DIR}/install.sh.new" "${INSTALL_DIR}/install.sh"
+  fi
   chmod +x "${INSTALL_DIR}/install.sh"
   cat > /usr/local/bin/mesh <<EOF
 #!/usr/bin/env bash
@@ -306,6 +313,44 @@ do_install() {
 }
 
 # ---------------- 更新 ----------------
+check_panel() {
+  local base="$1" version="$2" health html assets path mime
+  local -a fetch=(curl --noproxy '*' -kfsS --max-time 5)
+  health=$("${fetch[@]}" "$base/api/health") || return 1
+  [[ "$health" == *"\"version\":\"${version#v}\""* ]] || return 1
+  html=$("${fetch[@]}" "$base/") || return 1
+  assets=$(grep -Eo '/assets/[a-zA-Z0-9_.-]+\.(css|js)' <<<"$html") || return 1
+  [[ "$assets" == *.css* && "$assets" == *.js* ]] || return 1
+  for path in $assets; do
+    mime=$("${fetch[@]}" -o /dev/null -w '%{content_type}:%{size_download}' "$base$path") || return 1
+    [[ "$mime" =~ :[1-9][0-9]*$ ]] || return 1
+    case "$path:$mime" in
+      *.css:text/css*|*.js:application/javascript*|*.js:text/javascript*) ;;
+      *) return 1 ;;
+    esac
+  done
+}
+
+wait_panel() {
+  local version="$1" port host tls scheme=http i
+  port=$(panel_port_in_db) || return 1
+  host=$(sqlite3 "$INSTALL_DIR/data/app.db" "SELECT value FROM settings WHERE key='panel_host'") || return 1
+  tls=$(sqlite3 "$INSTALL_DIR/data/app.db" "SELECT value FROM settings WHERE key='tls_enabled'") || return 1
+  case "$host" in
+    ''|0.0.0.0) host=127.0.0.1 ;;
+    ::) host='[::1]' ;;
+    *:*) host="[$host]" ;;
+  esac
+  if [[ "$tls" == 1 ]]; then scheme=https; fi
+  for i in {1..15}; do
+    sleep 1
+    if systemctl is-active --quiet "$SERVICE_NAME" && check_panel "$scheme://$host:${port:-8000}" "$version" 2>/dev/null; then
+      return 0
+    fi
+  done
+  return 1
+}
+
 do_update() {
   [[ -x "$BINARY_PATH" ]] || { warn "未安装,先选[1]安装"; return; }
   detect_arch
@@ -322,24 +367,20 @@ do_update() {
   read -r -p "确认更新到 $LATEST? (y/N): " ans
   [[ "$ans" =~ ^[Yy]$ ]] || { log "取消"; return; }
 
-  # 备份旧二进制,启动失败可回滚
-  cp -a "$BINARY_PATH" "${BINARY_PATH}.bak" 2>/dev/null || true
-  download_binary "$LATEST"
-  write_systemd_unit
+  ensure_sqlite3
+  cp -a "$BINARY_PATH" "${BINARY_PATH}.bak" || die "备份失败，已取消更新"
   install_shortcut
-  systemctl daemon-reload
-
-  log "重启服务..."
-  systemctl restart ${SERVICE_NAME}.service
-  sleep 2
-  if systemctl is-active --quiet ${SERVICE_NAME}; then
+  download_binary "$LATEST"
+  log "重启并检查版本、首页、CSS 和 JS..."
+  if systemctl restart "$SERVICE_NAME" && wait_panel "$LATEST"; then
     ok "MeshPanel 已更新到 ${LATEST}"
     rm -f "${BINARY_PATH}.bak"
   else
-    err "服务起不来,自动回滚到旧版本..."
-    mv -f "${BINARY_PATH}.bak" "$BINARY_PATH" 2>/dev/null || true
-    systemctl restart ${SERVICE_NAME}.service 2>/dev/null || true
-    err "已回滚。看日志: journalctl -u ${SERVICE_NAME} -n 30 --no-pager"
+    err "更新检查未通过，正在恢复旧二进制"
+    mv -f "${BINARY_PATH}.bak" "$BINARY_PATH" || die "恢复文件失败"
+    systemctl restart "$SERVICE_NAME" || die "旧版启动失败，请检查服务日志"
+    wait_panel "$CURRENT" || die "已恢复旧文件，服务检查未通过，请检查日志"
+    die "已回滚到 $CURRENT"
   fi
 }
 
@@ -511,6 +552,7 @@ do_change_port_noninteractive() {
 
 # ---- 非交互快捷参数 (用于脚本自动化) ----
 case "${1:-}" in
+  check-panel) check_panel "$2" "$3" ;;
   install)   do_install ;;
   update)    do_update ;;
   uninstall) do_uninstall ;;

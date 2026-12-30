@@ -75,6 +75,7 @@ export const nodeApi = {
   deploy: (id, opts) => http.post(`/nodes/${id}/deploy`, null, { timeout: 620000, ...opts }),
   deployReset: (id, opts) => http.post(`/nodes/${id}/deploy/reset`, null, opts),
   deployLog: (id, opts) => http.get(`/nodes/${id}/deploy/log`, opts),
+  updateAgent: (id, opts) => http.post(`/nodes/${id}/agent/update`, null, opts),
   redeployAgentConfig: (id, opts) => http.post(`/nodes/${id}/agent/redeploy-config`, null, opts),
   uninstall: (id, payload, opts) => http.post(`/nodes/${id}/uninstall`, payload, { timeout: 90000, ...opts }),
   reorder: (ids, opts) => http.put('/nodes/order', { ids }, opts),

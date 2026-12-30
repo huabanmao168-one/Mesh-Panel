@@ -39,9 +39,10 @@
           size="large"
           class="submit"
           :loading="loading"
+          :disabled="remaining > 0"
           @click="submit"
         >
-          {{ mode === 'setup' ? '提交' : '登录' }}
+          {{ remaining ? remaining + ' 秒后重试' : mode === 'setup' ? '提交' : '登录' }}
         </el-button>
       </el-form>
     </div>
@@ -49,7 +50,8 @@
 </template>
 
 <script setup>
-import { ref, reactive, computed } from 'vue'
+import { ref, reactive, computed, onUnmounted } from 'vue'
+import { ElMessage } from 'element-plus'
 import { authApi } from '../api.js'
 
 const props = defineProps({ mode: { type: String, default: 'login' } })
@@ -57,6 +59,9 @@ const emit = defineEmits(['logged-in'])
 
 const formRef = ref(null)
 const loading = ref(false)
+const remaining = ref(0)
+let timer
+onUnmounted(() => clearInterval(timer))
 const form = reactive({ username: '', password: '', confirm: '' })
 
 const rules = computed(() => ({
@@ -86,6 +91,7 @@ async function submit() {
   } catch {
     return
   }
+  if (loading.value || remaining.value) return
   loading.value = true
   try {
     if (props.mode === 'setup') {
@@ -94,6 +100,18 @@ async function submit() {
       await authApi.login({ username: form.username, password: form.password })
     }
     emit('logged-in', form.username)
+  } catch (err) {
+    // Other errors are displayed by the shared HTTP interceptor.
+    if (props.mode === 'login' && err.response?.status === 401) {
+      ElMessage.error('用户名或密码错误')
+    } else if (err.response?.status === 429) {
+      remaining.value = Number(err.response.headers['retry-after']) || 30
+      const deadline = Date.now() + remaining.value * 1000
+      timer = setInterval(() => {
+        remaining.value = Math.max(0, Math.ceil((deadline - Date.now()) / 1000))
+        if (!remaining.value) clearInterval(timer)
+      }, 1000)
+    }
   } finally {
     loading.value = false
   }

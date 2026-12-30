@@ -1,12 +1,13 @@
 <template>
   <el-drawer
     v-model="visible"
+    :before-close="draft.close"
     :title="`路由配置 · ${instTitle}`"
     size="560px"
     direction="rtl"
     :modal="true"
     class="route-editor-drawer"
-    :before-close="onBeforeClose"
+
   >
     <div v-loading="loading" class="ss-form">
       <el-form label-width="92px" label-position="right" @submit.prevent>
@@ -58,7 +59,7 @@
       <div class="actions">
         <span class="dirty-hint" v-if="dirty">未保存</span>
         <span class="spacer" />
-        <el-button @click="visible = false">取消</el-button>
+        <el-button @click="draft.close(() => visible = false)">取消</el-button>
         <el-button type="primary" :loading="saving" :disabled="!dirty" @click="save">
           保存并推送
         </el-button>
@@ -68,6 +69,7 @@
 </template>
 
 <script setup>
+import { useDraft } from '../draft.js'
 import { ref, computed } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { Plus } from '@element-plus/icons-vue'
@@ -100,6 +102,7 @@ const instTitle = computed(() => {
 
 const dirty = computed(() => JSON.stringify(routes.value) !== original.value)
 
+const draft = useDraft(visible, () => routes.value, v => { routes.value = v }, () => loading.value || saving.value)
 async function open(instanceId) {
   visible.value = true
   loading.value = true
@@ -115,6 +118,7 @@ async function open(instanceId) {
       routes.value.push(makeFallback())
     }
     original.value = JSON.stringify(routes.value)
+    await draft.begin(instanceId)
     landings.value = (r2.data || []).filter(n => (n.kind || 'landing') === 'landing')
   } catch (e) {
     ElMessage.error('加载失败')
@@ -203,6 +207,7 @@ async function save() {
       ElMessage.success(`已推送 (${r.bytes} 字节)`)
     }
     original.value = JSON.stringify(routes.value)
+    draft.saved()
     visible.value = false
   } catch (e) {
     // 拦截器已弹错误 toast
@@ -211,13 +216,7 @@ async function save() {
   }
 }
 
-async function onBeforeClose(done) {
-  if (!dirty.value) return done()
-  try {
-    await ElMessageBox.confirm('有未保存的改动,确定关闭?', '提示', { type: 'warning' })
-    done()
-  } catch {}
-}
+
 
 defineExpose({ open })
 </script>

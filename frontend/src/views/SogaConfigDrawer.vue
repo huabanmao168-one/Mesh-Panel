@@ -21,6 +21,7 @@
             </span>
           </div>
           <div class="entry-actions">
+            <el-button :icon="CopyDocument" :disabled="scanning || pushingAll || !instances.some(i => i.enabled && i.route_count)" @click="copyDialog.open()">复制路由</el-button>
             <el-button :icon="Refresh" :loading="scanning" @click="scan">加载配置</el-button>
             <el-button
               type="primary"
@@ -197,6 +198,7 @@
       </el-form>
     </div>
 
+    <SogaCopyDialog v-if="node" ref="copyDialog" :source="node" :instances="instances" />
     <SogaRouteEditor ref="routeEditorRef" />
     <SogaConfEditor ref="confEditorRef" />
   </el-drawer>
@@ -205,7 +207,9 @@
 <script setup>
 import { ref, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
-import { Refresh, Promotion, Edit, Delete, MoreFilled } from '@element-plus/icons-vue'
+import SogaCopyDialog from './SogaCopyDialog.vue'
+const copyDialog = ref(null)
+import { CopyDocument, Refresh, Promotion, Edit, Delete, MoreFilled } from '@element-plus/icons-vue'
 import http from '../api.js'
 import draggable from 'vuedraggable'
 import SogaRouteEditor from './SogaRouteEditor.vue'
@@ -564,6 +568,7 @@ defineExpose({ open })
 
 .entry-actions {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .entry-actions .el-button { flex: 0 0 auto; }
