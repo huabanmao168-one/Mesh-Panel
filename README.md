@@ -2,7 +2,7 @@
 
 轻量分布式 Shadowsocks 节点管理面板。一台主控通过 SSH 部署多台海外节点，节点 agent 回连主控上报状态、应用配置，前端可视化管理。
 
-**当前版本**：[![Latest Release](https://img.shields.io/github/v/release/huabanmao168/Mesh-Panel)](https://github.com/huabanmao168/Mesh-Panel/releases/latest)
+**当前版本**：[![Latest Release](https://img.shields.io/github/v/release/huabanmao168-one/Mesh-Panel)](https://github.com/huabanmao168-one/Mesh-Panel/releases/latest)
 
 ## 特性
 
@@ -22,7 +22,7 @@
 在任意 Debian/Ubuntu/CentOS/RHEL/Fedora 主控机上，以 root 跑:
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/huabanmao168/Mesh-Panel/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/huabanmao168-one/Mesh-Panel/main/install.sh)
 ```
 
 会弹出菜单:
@@ -95,7 +95,7 @@ mesh-panel/
 如果你想本地开发 / 改源码：
 
 ```bash
-git clone https://github.com/huabanmao168/Mesh-Panel.git
+git clone https://github.com/huabanmao168-one/Mesh-Panel.git
 cd Mesh-Panel
 
 # 后端

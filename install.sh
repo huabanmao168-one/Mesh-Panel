@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
 # MeshPanel 一键管理脚本(单二进制版,菜单式:安装/更新/卸载/状态)
 # 用法:
-#   bash <(curl -fsSL https://raw.githubusercontent.com/huabanmao168/Mesh-Panel/main/install.sh)
+#   bash <(curl -fsSL https://raw.githubusercontent.com/huabanmao168-one/Mesh-Panel/main/install.sh)
 # 已安装后输入 `mesh` 也能调出菜单。
 set -euo pipefail
 
-REPO="huabanmao168/Mesh-Panel"
+REPO="huabanmao168-one/Mesh-Panel"
 INSTALL_DIR="/opt/mesh-panel"
 BINARY_PATH="${INSTALL_DIR}/mesh-panel"
 SERVICE_NAME="meshpanel"
