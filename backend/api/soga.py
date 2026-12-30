@@ -770,6 +770,73 @@ def _stage_routes(instance_id, payload, session):
     return len(toml_text.encode("utf-8"))
 
 
+class ListenChange(BaseModel):
+    instance_ids: list[int]
+    old_ip: Optional[str] = None
+    new_ip: str
+    include_empty: bool = False
+    preview: bool = True
+
+
+def _listen_value(value, old, new, include_empty):
+    from ipaddress import ip_address
+    import re
+
+    value = (value or "").strip()
+    if not value:
+        return new if include_empty and not old else None
+    match = re.fullmatch(r"(?:\[([^\]]+)\]|([0-9.]+)):(\d{1,5})", value)
+    try:
+        addr = ip_address((match[1] or match[2]) if match else value)
+    except ValueError:
+        return None
+    if old and addr != old or addr == ip_address(new):
+        return None
+    if match:
+        return f"[{new}]:{match[3]}" if ":" in new else f"{new}:{match[3]}"
+    return new
+
+
+@router.post("/{node_id}/batch-listen")
+def batch_listen(node_id: int, payload: ListenChange, session: Session = Depends(get_session)):
+    from ipaddress import ip_address
+    from contextlib import ExitStack
+
+    try:
+        old = ip_address(payload.old_ip) if payload.old_ip else None
+        new = str(ip_address(payload.new_ip))
+    except ValueError:
+        raise HTTPException(400, "请输入有效的 IPv4 或 IPv6 地址")
+    ids = set(payload.instance_ids)
+    if not ids:
+        raise HTTPException(400, "请选择实例")
+    with _get_scan_lock(node_id), ExitStack() as locks:
+        for lock in sorted({_get_instance_lock(i) for i in ids}, key=id):
+            locks.enter_context(lock)
+        _require_soga_node(session, node_id)
+        instances = session.exec(select(SogaInstance).where(
+            SogaInstance.id.in_(ids), SogaInstance.node_id == node_id,
+            SogaInstance.enabled == True)).all()
+        if len(instances) != len(ids):
+            raise HTTPException(409, "实例已失效或不属于目标入口机")
+        items = session.exec(select(SogaRouteOut, SogaRoute.instance_id)
+            .join(SogaRoute, SogaRoute.id == SogaRouteOut.route_id)
+            .where(SogaRoute.instance_id.in_(ids), SogaRoute.is_system == False)).all()
+        affected = set()
+        count = 0
+        for out, iid in items:
+            value = _listen_value(out.listen, old, new, payload.include_empty)
+            if value is not None:
+                count += 1
+                affected.add(iid)
+                if not payload.preview:
+                    out.listen = value
+                    session.add(out)
+        if not payload.preview:
+            session.commit()
+        return {"ok": True, "count": count, "instances": len(affected)}
+
+
 class CopyRoutes(BaseModel):
     source_id: int
     target_node_id: int

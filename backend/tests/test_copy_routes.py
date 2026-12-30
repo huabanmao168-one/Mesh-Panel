@@ -41,6 +41,23 @@ class CopyTest(unittest.TestCase):
         return soga.copy_routes(2, soga.CopyRoutes(source_id=source, target_node_id=2,
                                                    overwrite=overwrite), self.db)
 
+    def test_existing_server_listen(self):
+        out = self.db.query(SogaRouteOut).filter_by(route_id=2).one()
+        out.listen = "192.0.2.1:443"
+        self.db.commit()
+        change = soga.ListenChange(instance_ids=[2], new_ip="2001:db8::1")
+        self.assertEqual(soga.batch_listen(2, change, self.db)["count"], 1)
+        self.assertEqual(out.listen, "192.0.2.1:443")
+        change.preview = False
+        with self.assertRaises(HTTPException):
+            soga.batch_listen(1, change, self.db)
+        self.assertEqual(soga.batch_listen(2, change, self.db)["count"], 1)
+        self.assertEqual(out.listen, "[2001:db8::1]:443")
+        self.assertEqual(self.db.get(SogaInstance, 2).routes_token, "2")
+        self.assertEqual(soga.get_instance_routes(1, self.db)["routes"][0]["outs"][0]["listen"], "1")
+        self.assertIsNone(soga._listen_value("", None, change.new_ip, False))
+        self.restart.assert_not_called()
+
     def test_copy(self):
         self.assertEqual(self.copy()["copied"], 1)
         token = self.db.get(SogaInstance, 2).routes_token

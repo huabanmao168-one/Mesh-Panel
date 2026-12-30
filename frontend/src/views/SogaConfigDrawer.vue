@@ -21,6 +21,7 @@
             </span>
           </div>
           <div class="entry-actions">
+            <el-button :icon="Edit" :disabled="scanning || pushingAll || !instances.some(i => i.enabled && i.route_count)" @click="listenDialog.open(node, instances)">批量改 Listen</el-button>
             <el-button :icon="CopyDocument" :disabled="scanning || pushingAll || !instances.some(i => i.enabled && i.route_count)" @click="copyDialog.open()">复制路由</el-button>
             <el-button :icon="Refresh" :loading="scanning" @click="scan">加载配置</el-button>
             <el-button
@@ -198,6 +199,7 @@
       </el-form>
     </div>
 
+    <SogaListenDialog ref="listenDialog" />
     <SogaCopyDialog v-if="node" ref="copyDialog" :source="node" :instances="instances" />
     <SogaRouteEditor ref="routeEditorRef" />
     <SogaConfEditor ref="confEditorRef" />
@@ -208,6 +210,8 @@
 import { ref, computed, watch } from 'vue'
 import { ElMessage, ElMessageBox } from 'element-plus'
 import SogaCopyDialog from './SogaCopyDialog.vue'
+import SogaListenDialog from './SogaListenDialog.vue'
+const listenDialog = ref(null)
 const copyDialog = ref(null)
 import { CopyDocument, Refresh, Promotion, Edit, Delete, MoreFilled } from '@element-plus/icons-vue'
 import http from '../api.js'

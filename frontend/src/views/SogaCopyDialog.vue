@@ -24,7 +24,9 @@
         </div>
       </div>
     </template>
+    <SogaListenDialog ref="listenDialog" />
     <template #footer>
+      <el-button v-if="!busy && rows.some(r => r.done)" :icon="Edit" @click="editCopied">批量改 Listen</el-button>
       <el-button :disabled="busy" @click="visible = false">关闭</el-button>
       <el-button type="primary" :loading="busy" :disabled="!selected.length" @click="submit">
         {{ busy ? progress : '复制并重启 (' + selected.length + ')' }}
@@ -37,6 +39,13 @@
 import { ref, computed } from 'vue'
 import { ElMessageBox } from 'element-plus'
 import http, { nodeApi } from '../api.js'
+import { Edit } from '@element-plus/icons-vue'
+import SogaListenDialog from './SogaListenDialog.vue'
+const listenDialog = ref(null)
+function editCopied() {
+  const copied = rows.value.filter(r => r.done).map(r => r.to)
+  listenDialog.value.open(nodes.value.find(n => n.id === target.value), options.value.filter(i => copied.includes(i.id)))
+}
 const props = defineProps({ source: Object, instances: Array })
 const visible = ref(false)
 const busy = ref(false)
