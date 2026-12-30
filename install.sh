@@ -63,6 +63,18 @@ github_file_url() {
   fi
 }
 
+download_file() {
+  local url="$1" output="$2" proxy_url
+  if [[ -n "${GITHUB_PROXY}" ]]; then
+    proxy_url=$(github_file_url "$url")
+    if curl -fsSL --retry 2 -o "$output" "$proxy_url"; then
+      return 0
+    fi
+    warn "加速源下载失败，改用 GitHub 官方地址"
+  fi
+  curl -fsSL --retry 3 -o "$output" "$url"
+}
+
 get_latest_tag() {
   curl -fsSL "https://api.github.com/repos/${REPO}/releases/latest" \
     | grep -oP '"tag_name":\s*"\K[^"]+' || true
@@ -112,17 +124,14 @@ download_binary() {
   local version="$1"
   local url="https://github.com/${REPO}/releases/download/${version}/${ASSET_NAME}"
   local sha_url="${url}.sha256"
-  local dl_url sha_dl_url
-  dl_url=$(github_file_url "$url")
-  sha_dl_url=$(github_file_url "$sha_url")
   log "下载 ${ASSET_NAME} (${version})..."
   [[ -n "${GITHUB_PROXY}" ]] && log "GitHub 加速源: ${GITHUB_PROXY%/}"
   mkdir -p "$INSTALL_DIR"
   # 先下到临时文件再原子替换,避免覆盖中途崩了
-  curl -fsSL --retry 3 -o "${BINARY_PATH}.new" "$dl_url" \
+  download_file "$url" "${BINARY_PATH}.new" \
     || die "下载失败: $url"
   # sha256 校验(release 必须同时发布 .sha256;缺失=异常,硬失败)
-  if ! curl -fsSL --retry 2 -o "${BINARY_PATH}.new.sha256" "$sha_dl_url"; then
+  if ! download_file "$sha_url" "${BINARY_PATH}.new.sha256"; then
     rm -f "${BINARY_PATH}.new" "${BINARY_PATH}.new.sha256"
     die "sha256 文件下载失败: $sha_url (release 必须配套发布,缺失视为异常)"
   fi
