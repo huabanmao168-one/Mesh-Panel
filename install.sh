@@ -199,22 +199,24 @@ EOF
 }
 
 install_shortcut() {
+  mkdir -p /usr/local/bin
   # /usr/local/bin/mesh -> 本脚本副本,让用户输入 mesh 即可打开菜单
   if [[ ! "$0" -ef "${INSTALL_DIR}/install.sh" ]]; then
     if [[ -f "$0" ]]; then
       cp -f "$0" "${INSTALL_DIR}/install.sh.new"
     else
-      download_file "https://raw.githubusercontent.com/${REPO}/main/install.sh" "${INSTALL_DIR}/install.sh.new"
+      curl -fsSL --retry 2 "https://raw.githubusercontent.com/${REPO}/main/install.sh" -o "${INSTALL_DIR}/install.sh.new"
     fi
+    grep -q '^menu() {' "${INSTALL_DIR}/install.sh.new" || die "管理脚本不完整"
     bash -n "${INSTALL_DIR}/install.sh.new"
     mv -f "${INSTALL_DIR}/install.sh.new" "${INSTALL_DIR}/install.sh"
   fi
-  chmod +x "${INSTALL_DIR}/install.sh"
-  cat > /usr/local/bin/mesh <<EOF
-#!/usr/bin/env bash
-exec bash ${INSTALL_DIR}/install.sh "\$@"
-EOF
-  chmod +x /usr/local/bin/mesh
+  chmod 755 "${INSTALL_DIR}/install.sh"
+  ln -sfn "${INSTALL_DIR}/install.sh" /usr/local/bin/mesh
+  case ":${PATH}:" in
+    *:/usr/local/bin:*) ;;
+    *) warn "请运行 /usr/local/bin/mesh，或将 /usr/local/bin 加入 PATH" ;;
+  esac
   ok "已创建快捷命令: mesh"
 }
 
@@ -241,7 +243,8 @@ do_install() {
   # 1) 全部就位 + 版本一致 → 直接返回
   if (( needs_install==0 && needs_unit==0 && needs_shortcut==0 && needs_envdir==0 )) \
      && [[ "$CURRENT" == "$LATEST" ]]; then
-    ok "已完整安装 ${CURRENT},无需操作 (更新请选[2],重装请先[3]卸载)"
+    install_shortcut
+    ok "已完整安装 ${CURRENT}"
     return
   fi
 
@@ -274,9 +277,7 @@ do_install() {
   if (( needs_unit )); then
     write_systemd_unit
   fi
-  if (( needs_shortcut )); then
-    install_shortcut
-  fi
+  install_shortcut
   if (( needs_envdir )); then
     mkdir -p "${INSTALL_DIR}/data"
     ok "已创建数据目录: ${INSTALL_DIR}/data"
@@ -361,6 +362,7 @@ do_update() {
   CURRENT=$(current_version)
   log "当前: $CURRENT  →  最新: $LATEST"
   if [[ "$CURRENT" == "$LATEST" ]]; then
+    install_shortcut
     ok "已是最新版本"
     return
   fi
@@ -468,12 +470,12 @@ do_logs()     { echo "Ctrl+C 退出"; sleep 1; journalctl -u ${SERVICE_NAME} -f 
 
 # ---------------- 菜单 ----------------
 print_header() {
-  clear
+  if [[ -t 1 ]]; then clear 2>/dev/null || true; fi
   local ver st port pubip st_color
   ver=$(current_version)
   st=$(service_status)
   port=$(panel_port_in_db)
-  pubip=$(hostname -I 2>/dev/null | awk '{print $1}')
+  pubip=$(hostname -I 2>/dev/null | awk '{print $1}') || pubip=""
   case "$st" in
     running) st_color="${c_green}运行中${c_reset}";;
     stopped) st_color="${c_yellow}已停止${c_reset}";;
@@ -552,6 +554,10 @@ do_change_port_noninteractive() {
 
 # ---- 非交互快捷参数 (用于脚本自动化) ----
 case "${1:-}" in
+  repair)
+    [[ -x "$BINARY_PATH" ]] || die "未找到已安装的 MeshPanel"
+    install_shortcut
+    ;;
   check-panel) check_panel "$2" "$3" ;;
   install)   do_install ;;
   update)    do_update ;;
